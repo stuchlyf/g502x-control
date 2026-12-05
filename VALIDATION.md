@@ -58,3 +58,10 @@ Windows/macOS tray, login and notification code is included in native CI builds 
 - The new diagram is original vector artwork, rasterized from the checked-in SVG. LED overlay paths and button hit targets share its coordinates. Previews show draft colors, not a live LED readback.
 - Native captures read the connected mouse only. Production device/protocol, profile-format, transport, monitor, alert, startup and process-launch implementations are unchanged by this release. Existing hardware-validation limits above still apply.
 - Intel macOS CI exposed a collision in the existing timestamp-named file-export test directories. These tests now use unique RAII temporary directories; the production export code is unchanged.
+
+## Firmware with profile format 10 (2026-12-05)
+
+- After a firmware update the mouse reported onboard profile format 10 and replaced Adjustable DPI (0x2201) with Extended adjustable DPI (0x2202) and Report rate (0x8060) with Extended report rate (0x8061). DPI choices now run from 100 to 44,000.
+- Raw sectors were read without writing and compared with format 5. The layout is unchanged except the polling rate: byte 0 is `0xff`, and bytes 20–21 hold an extended report-rate index (0 = 8 ms … 3 = 1 ms). All profiles stored the same index in both bytes, so edits write it to both.
+- `check` on LIGHTSPEED: all five profiles, CRCs, field ranges and no-op saves passed without flash writes. 27 unit tests and strict Clippy pass, including a format-10 rate encoding test.
+- The user then tested the app on the updated mouse and reported that everything works. Exactly which write paths were exercised was not recorded.

@@ -720,7 +720,7 @@ impl App {
                     ui.add(
                         egui::DragValue::new(&mut self.live_dpi)
                             .speed(50)
-                            .range(100..=25600)
+                            .range(100..=max_dpi(&s))
                             .suffix(" DPI"),
                     );
                     if ui.add(design::secondary("Apply DPI")).clicked() {
@@ -885,6 +885,7 @@ impl App {
         }
     }
     fn sensitivity(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        let max_dpi = max_dpi(s);
         let p = self.draft.as_mut().unwrap();
         design::panel(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -914,7 +915,7 @@ impl App {
                             ui.add_sized(
                                 [90.0, 30.0],
                                 egui::DragValue::new(dpi)
-                                    .range(if enabled { 100..=25600 } else { 0..=0 })
+                                    .range(if enabled { 100..=max_dpi } else { 0..=0 })
                                     .speed(50)
                                     .suffix(" DPI"),
                             );
@@ -924,7 +925,7 @@ impl App {
                             let mut value = (*dpi).max(100);
                             if ui
                                 .add(
-                                    egui::Slider::new(&mut value, 100..=25600)
+                                    egui::Slider::new(&mut value, 100..=max_dpi)
                                         .logarithmic(true)
                                         .step_by(50.0)
                                         .show_value(false),
@@ -967,10 +968,14 @@ impl App {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.strong("Polling rate");
-                    design::muted(ui, format!("{} ms between position updates", p.raw[0]));
+                    design::muted(ui, format!("{} ms between position updates", p.rate_ms()));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    rate_combo(ui, "profile-rate", &mut p.raw[0], &s.rate_choices);
+                    let mut ms = p.rate_ms();
+                    rate_combo(ui, "profile-rate", &mut ms, &s.rate_choices);
+                    if ms != p.rate_ms() {
+                        let _ = p.set_rate_ms(ms);
+                    }
                 });
             });
         });
@@ -2204,6 +2209,10 @@ fn stage_combo(ui: &mut egui::Ui, id: &str, n: &mut u8) {
             }
         });
 }
+/// Firmware updates raised the G502 X Plus sensor limit, so use what the mouse reports.
+fn max_dpi(s: &Snapshot) -> u16 {
+    s.dpi_choices.last().copied().unwrap_or(0).max(25600)
+}
 fn rate_combo(ui: &mut egui::Ui, id: &str, ms: &mut u8, choices: &[u8]) {
     egui::ComboBox::from_id_salt(id)
         .width(110.0)
@@ -2369,11 +2378,13 @@ fn feature_name(id: u16) -> &'static str {
         5 => "Device name",
         0x1004 => "Battery",
         0x2201 => "Adjustable DPI",
+        0x2202 => "Extended adjustable DPI",
         0x2121 => "Scroll wheel",
         0x8071 => "RGB effects",
         0x8081 => "LED segments",
         0x8100 => "Onboard profiles",
         0x8060 => "Report rate",
+        0x8061 => "Extended report rate",
         0x8110 => "Button reporting",
         0x1500 => "Pairing",
         0xd0 => "Firmware update",

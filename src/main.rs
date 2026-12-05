@@ -375,7 +375,7 @@ fn run() -> Result<()> {
                     rate > 0 && 1000 % rate == 0 && 1000 / rate <= 8,
                     "Unsupported rate"
                 );
-                p.raw[0] = (1000 / rate) as u8;
+                p.set_rate_ms((1000 / rate) as u8)?;
             }
             match (button, binding) {
                 (Some(button), Some(binding)) => {
@@ -430,7 +430,7 @@ fn save_or_preview(
         p.sector,
         p.name(),
         p.dpis(),
-        p.raw[0]
+        p.rate_ms()
     );
     if apply {
         match d.save_profile(s, p)? {

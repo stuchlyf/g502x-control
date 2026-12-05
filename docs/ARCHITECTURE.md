@@ -11,7 +11,7 @@
 | `src/tray.rs` | Native tray menu and lightweight platform event loop |
 | `src/design.rs` | Palette, fonts, components, icons and vector mouse illustration |
 | `src/device.rs` | Identity/capability discovery, settings, memory transactions, backups and process lock |
-| `src/profile.rs` | Byte-preserving format-5 profiles, bindings, lighting slots and CRCs |
+| `src/profile.rs` | Byte-preserving format-5 and format-10 profiles, bindings, lighting slots and CRCs |
 | `src/transport.rs` | HID++ packet framing, reply matching and deadlines |
 | `src/transport/linux.rs` | Linux sysfs discovery and non-blocking hidraw I/O |
 | `src/transport/hid.rs` | Native Windows HID and shared macOS HIDAPI access |

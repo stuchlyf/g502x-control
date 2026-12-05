@@ -48,7 +48,40 @@ pub fn seal(bytes: &mut [u8]) {
     bytes[n - 2..].copy_from_slice(&crc.to_be_bytes());
 }
 
+/// Extended report-rate index (0x8061 and format-10 profiles) to milliseconds.
+/// Indices above 3 are sub-millisecond rates this mouse does not offer.
+pub fn extended_rate_ms(index: u8) -> Option<u8> {
+    (index <= 3).then(|| 8 >> index)
+}
+pub fn extended_rate_index(ms: u8) -> Option<u8> {
+    (0..=3).find(|&i| 8 >> i == ms)
+}
+
 impl Profile {
+    /// Report interval in milliseconds, or 0 if unrecognised. Format-5 profiles store
+    /// milliseconds in byte 0. Format-10 firmware writes 0xff there and stores an
+    /// extended report-rate index in bytes 20 and 21 instead.
+    pub fn rate_ms(&self) -> u8 {
+        if self.raw[0] == 0xff {
+            extended_rate_ms(self.raw[20]).unwrap_or(0)
+        } else {
+            self.raw[0]
+        }
+    }
+    pub fn set_rate_ms(&mut self, ms: u8) -> Result<()> {
+        if self.rate_ms() == ms {
+            return Ok(());
+        }
+        if self.raw[0] == 0xff {
+            let index = extended_rate_index(ms)
+                .ok_or_else(|| anyhow::anyhow!("Unsupported polling interval"))?;
+            self.raw[20] = index;
+            self.raw[21] = index;
+        } else {
+            self.raw[0] = ms;
+        }
+        Ok(())
+    }
     pub fn validate_shape(&self) -> Result<()> {
         ensure!(
             (255..=4096).contains(&self.raw.len()),
@@ -118,7 +151,10 @@ impl Profile {
     }
     pub fn validate_settings(&self, allowed_dpi: &[u16], rates: &[u8]) -> Result<()> {
         self.validate_shape()?;
-        ensure!(rates.contains(&self.raw[0]), "Unsupported polling interval");
+        ensure!(
+            rates.contains(&self.rate_ms()),
+            "Unsupported polling interval"
+        );
         let dpis = self.dpis();
         for dpi in dpis {
             ensure!(
@@ -352,5 +388,35 @@ mod tests {
         assert_eq!(&p.raw[219..223], &[1, 1, 2, 3]);
         assert_eq!(p.raw[208], 255);
         assert_eq!(p.raw[252], 0);
+    }
+    #[test]
+    fn format_10_rate_lives_in_extended_index_bytes() {
+        // Bytes from a G HUB-written format-10 profile: byte 0 is 0xff, index 2 = 2 ms.
+        let mut raw = vec![0u8; 255];
+        raw[0] = 0xff;
+        raw[20] = 2;
+        raw[21] = 2;
+        let mut p = Profile {
+            sector: 2,
+            enabled: true,
+            raw,
+        };
+        assert_eq!(p.rate_ms(), 2);
+        let before = p.raw.clone();
+        p.set_rate_ms(2).unwrap();
+        assert_eq!(p.raw, before, "unchanged rate must not touch bytes");
+        p.set_rate_ms(1).unwrap();
+        assert_eq!((p.raw[0], p.raw[20], p.raw[21]), (0xff, 3, 3));
+        assert!(p.set_rate_ms(3).is_err());
+        assert!(p.validate_settings(&[800], &[1, 2, 4, 8]).is_err()); // no enabled DPI
+        // Format 5 keeps milliseconds in byte 0.
+        let mut old = Profile {
+            sector: 1,
+            enabled: true,
+            raw: vec![0u8; 255],
+        };
+        old.raw[0] = 1;
+        old.set_rate_ms(4).unwrap();
+        assert_eq!((old.raw[0], old.raw[20]), (4, 0));
     }
 }

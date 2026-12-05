@@ -257,7 +257,9 @@ impl Device {
         };
         ensure!(
             l.memory == 1
-                && l.format == 5
+                // Format 10 (2026 firmware) keeps the format-5 profile layout but moves
+                // the report rate; see Profile::rate_ms.
+                && matches!(l.format, 5 | 10)
                 && l.buttons == 11
                 && (1..=5).contains(&l.profiles)
                 && (6..=64).contains(&l.sectors)
@@ -266,20 +268,68 @@ impl Device {
         );
         Ok(l)
     }
+    fn has(&self, id: u16) -> bool {
+        self.features.iter().any(|f| f.id == id)
+    }
+    /// Newer firmware replaces Adjustable DPI (0x2201) with Extended Adjustable DPI (0x2202).
+    fn dpi(&mut self) -> Result<u16> {
+        if self.has(0x2201) {
+            let dpi = self.call(0x2201, 2, &[0])?;
+            return Ok(if dpi[1..3] == [0, 0] {
+                u16::from_be_bytes([dpi[3], dpi[4]])
+            } else {
+                u16::from_be_bytes([dpi[1], dpi[2]])
+            });
+        }
+        let r = self.call(0x2202, 5, &[0])?;
+        Ok(u16::from_be_bytes([r[1], r[2]]))
+    }
+    fn dpi_choices(&mut self) -> Result<Vec<u16>> {
+        if self.has(0x2201) {
+            let reply = self.call(0x2201, 1, &[0, 0, 0])?;
+            return parse_dpi_list(&reply[1..]);
+        }
+        // The range list is a byte stream split across pages of 13 bytes.
+        let mut stream = Vec::new();
+        for page in 0..16u8 {
+            stream.extend_from_slice(&self.call(0x2202, 2, &[0, 0, page])?[3..]);
+            if stream.chunks_exact(2).any(|w| w == [0, 0]) {
+                return parse_dpi_list(&stream);
+            }
+        }
+        bail!("DPI range list has no terminator")
+    }
+    /// Newer firmware replaces Report rate (0x8060, milliseconds) with Extended report
+    /// rate (0x8061, index 0 = 8 ms … 3 = 1 ms). Both are exposed here in milliseconds.
+    fn rate_ms(&mut self) -> Result<u8> {
+        if self.has(0x8060) {
+            return Ok(self.call(0x8060, 1, &[])?[0]);
+        }
+        let index = self.call(0x8061, 2, &[])?[0];
+        crate::profile::extended_rate_ms(index)
+            .with_context(|| format!("Unsupported report rate index {index}"))
+    }
+    fn rate_choices(&mut self) -> Result<Vec<u8>> {
+        if self.has(0x8060) {
+            let mask = self.call(0x8060, 0, &[])?[0];
+            return Ok((1u8..=8).filter(|n| mask & (1 << (n - 1)) != 0).collect());
+        }
+        let mask = self.call(0x8061, 1, &[])?[1];
+        Ok((0u8..=3)
+            .filter(|i| mask & (1 << i) != 0)
+            .filter_map(crate::profile::extended_rate_ms)
+            .collect())
+    }
     pub fn status(&mut self) -> Result<Status> {
         let (battery, charge_status) = self.battery()?;
-        let dpi = self.call(0x2201, 2, &[0])?;
+        let dpi = self.dpi()?;
         let mode = self.call(0x8100, 2, &[])?[0];
         let active = self.call(0x8100, 4, &[])?;
         Ok(Status {
             battery,
             charge_status,
-            dpi: if dpi[1..3] == [0, 0] {
-                u16::from_be_bytes([dpi[3], dpi[4]])
-            } else {
-                u16::from_be_bytes([dpi[1], dpi[2]])
-            },
-            rate_ms: self.call(0x8060, 1, &[])?[0],
+            dpi,
+            rate_ms: self.rate_ms()?,
             mode,
             active_sector: u16::from_be_bytes([active[0], active[1]]),
             dpi_index: self.call(0x8100, 11, &[])?[0],
@@ -343,10 +393,8 @@ impl Device {
             profiles.push(p);
         }
         ensure!(!profiles.is_empty(), "No profiles found");
-        let dpi_reply = self.call(0x2201, 1, &[0, 0, 0])?;
-        let dpi_choices = parse_dpi_list(&dpi_reply[1..])?;
-        let mask = self.call(0x8060, 0, &[])?[0];
-        let rate_choices = (1u8..=8).filter(|n| mask & (1 << (n - 1)) != 0).collect();
+        let dpi_choices = self.dpi_choices()?;
+        let rate_choices = self.rate_choices()?;
         let zone = self.call(0x8071, 0, &[0, 255, 0])?;
         ensure!(zone[4] < 64, "Invalid RGB effect count");
         let mut effects = Vec::new();
@@ -576,7 +624,13 @@ impl Device {
             "Switch to Software mode for live DPI, or edit an onboard profile"
         );
         let [hi, lo] = dpi.to_be_bytes();
-        self.call(0x2201, 3, &[0, hi, lo])?;
+        if self.has(0x2201) {
+            self.call(0x2201, 3, &[0, hi, lo])?;
+        } else {
+            // Same DPI on both axes; keep the current lift-off distance.
+            let lod = self.call(0x2202, 5, &[0])?[9];
+            self.call(0x2202, 6, &[0, hi, lo, hi, lo, lod])?;
+        }
         ensure!(self.status()?.dpi == dpi, "DPI readback did not match");
         Ok(())
     }
@@ -587,7 +641,13 @@ impl Device {
             s.status.mode == 2,
             "Switch to Software mode for live polling rate, or edit an onboard profile"
         );
-        self.call(0x8060, 2, &[ms])?;
+        if self.has(0x8060) {
+            self.call(0x8060, 2, &[ms])?;
+        } else {
+            let index =
+                crate::profile::extended_rate_index(ms).context("Unsupported polling rate")?;
+            self.call(0x8061, 3, &[index])?;
+        }
         ensure!(self.status()?.rate_ms == ms, "Rate readback did not match");
         Ok(())
     }
